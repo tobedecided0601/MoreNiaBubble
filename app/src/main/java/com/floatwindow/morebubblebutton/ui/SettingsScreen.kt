@@ -752,7 +752,7 @@ private fun sendOpenBubbleRequest(context: Context, packageName: String) {
             .putExtra(EXTRA_OPEN_BUBBLE_PACKAGE, packageName)
         val options = BroadcastOptions.makeBasic()
         options.setShareIdentityEnabled(true)
-        context.sendBroadcast(request, options.toBundle())
+        context.sendBroadcast(request, null, options.toBundle())
         Toast.makeText(
             context,
             context.getString(R.string.open_bubble_request_sent, packageName),
