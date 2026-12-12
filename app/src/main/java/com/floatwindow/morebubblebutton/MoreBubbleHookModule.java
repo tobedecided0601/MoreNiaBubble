@@ -4681,8 +4681,14 @@ public class MoreBubbleHookModule extends XposedModule {
             Class<?> bubbleCls = cl.loadClass("com.android.wm.shell.bubbles.Bubble");
             Class<?> bubbleTypeCls = cl.loadClass("com.android.wm.shell.bubbles.Bubble$BubbleType");
             Object bubbleType = Enum.valueOf((Class<? extends Enum>) bubbleTypeCls, "TYPE_APP");
-            String key = (String) bubbleCls.getMethod("getAppBubbleKeyForApp", String.class, UserHandle.class)
-                    .invoke(null, pkg, user);
+            Method appBubbleKey = findMethodSystemUi(bubbleCls, "getAppBubbleKeyForApp",
+                    String.class, UserHandle.class);
+            if (appBubbleKey == null) {
+                Log.w(TAG, reason + ": Bubble.getAppBubbleKeyForApp unavailable; "
+                        + "using SystemUI's verified inflateAndAdd route");
+                return launchAppBubbleViaInflateAndAdd(controller, intent, user, pkg, reason);
+            }
+            String key = (String) appBubbleKey.invoke(null, pkg, user);
             Context context = (Context) getFieldSystemUi(controller, "mContext");
             logDetailedInfo(context, reason + ": TYPE_APP identity package=" + pkg
                     + " bubbleKey=" + key + " user=" + user);
@@ -4763,6 +4769,203 @@ public class MoreBubbleHookModule extends XposedModule {
         }
     }
 
+    private static boolean launchAppBubbleViaInflateAndAdd(Object controller, Intent intent,
+            UserHandle user, String packageName, String reason) {
+        Context context = (Context) getFieldSystemUi(controller, "mContext");
+        try {
+            if (intent == null || user == null || packageName == null
+                    || packageName.trim().isEmpty() || context == null) {
+                Log.w(TAG, reason + ": Sony Bubble route has incomplete launch data");
+                return false;
+            }
+
+            ClassLoader classLoader = controller.getClass().getClassLoader();
+            Class<?> bubbleClass = classLoader.loadClass("com.android.wm.shell.bubbles.Bubble");
+            Class<?> bubbleTypeClass = classLoader.loadClass(
+                    "com.android.wm.shell.bubbles.Bubble$BubbleType");
+            java.lang.reflect.Field appTypeField = findFieldSystemUi(bubbleTypeClass, "TYPE_APP");
+            if (appTypeField == null) {
+                Log.w(TAG, reason + ": Sony Bubble.BubbleType.TYPE_APP unavailable");
+                return false;
+            }
+            appTypeField.setAccessible(true);
+            Object appType = appTypeField.get(null);
+
+            Intent bubbleIntent = new Intent(intent);
+            String intentPackage = bubbleIntent.getPackage();
+            if (intentPackage == null) {
+                bubbleIntent.setPackage(packageName);
+            } else if (!packageName.equals(intentPackage)) {
+                Log.w(TAG, reason + ": Bubble Intent package mismatch requested="
+                        + packageName + " intent=" + intentPackage);
+                return false;
+            }
+
+            int userId = user.getIdentifier();
+            Method appBubbleKey = findMethodSystemUi(bubbleClass, "getAppBubbleKeyForApp",
+                    String.class, UserHandle.class);
+            // Sony's framework omits the helper but uses the standard Android app-Bubble key format.
+            String bubbleKey = appBubbleKey != null
+                    ? (String) appBubbleKey.invoke(null, packageName, user)
+                    : "key_app_bubble:" + userId + ":" + packageName;
+
+            Object resizabilityChecker = getFieldSystemUi(controller, "mResizabilityChecker");
+            Method getPackageManager = findMethodSystemUi(controller.getClass(),
+                    "getPackageManagerForUser", int.class, Context.class);
+            Method isResizable = resizabilityChecker != null
+                    ? findMethodSystemUi(resizabilityChecker.getClass(), "isResizableActivity",
+                            Intent.class, android.content.pm.PackageManager.class, String.class)
+                    : null;
+            if (getPackageManager == null || isResizable == null) {
+                Log.w(TAG, reason + ": Sony Bubble resizability API unavailable");
+                return false;
+            }
+            Object packageManager = getPackageManager.invoke(null, userId, context);
+            if (!Boolean.TRUE.equals(isResizable.invoke(
+                    resizabilityChecker, bubbleIntent, packageManager, bubbleKey))) {
+                Log.w(TAG, reason + ": SystemUI rejected non-resizable Bubble target "
+                        + packageName);
+                return false;
+            }
+
+            Object bubbleData = getFieldSystemUi(controller, "mBubbleData");
+            if (bubbleData == null) {
+                Log.w(TAG, reason + ": BubbleController.mBubbleData unavailable");
+                return false;
+            }
+            Method getInStack = findMethodSystemUi(
+                    bubbleData.getClass(), "getBubbleInStackWithKey", String.class);
+            Method getOverflow = findMethodSystemUi(
+                    bubbleData.getClass(), "getOverflowBubbleWithKey", String.class);
+            if (getInStack == null || getOverflow == null) {
+                Log.w(TAG, reason + ": Sony BubbleData lookup methods unavailable");
+                return false;
+            }
+
+            Object bubble = getInStack.invoke(bubbleData, bubbleKey);
+            boolean fromOverflow = false;
+            if (bubble == null) {
+                bubble = getOverflow.invoke(bubbleData, bubbleKey);
+                fromOverflow = bubble != null;
+            }
+
+            if (bubble != null) {
+                Object existingType = getFieldSystemUi(bubble, "mType");
+                Object existingPackage = getFieldSystemUi(bubble, "mPackageName");
+                if (!appType.equals(existingType) || !packageName.equals(existingPackage)) {
+                    Log.w(TAG, reason + ": app-Bubble key collided with another Bubble");
+                    return false;
+                }
+            } else {
+                android.graphics.drawable.Icon icon =
+                        buildAppBubbleIcon(controller, bubbleIntent, packageName);
+                if (icon == null) {
+                    Log.w(TAG, reason + ": could not obtain app icon for Bubble " + packageName);
+                    return false;
+                }
+                Object mainExecutor = getFieldSystemUi(controller, "mMainExecutor");
+                Object backgroundExecutor = getFieldSystemUi(controller, "mBackgroundExecutor");
+                if (!(mainExecutor instanceof java.util.concurrent.Executor)
+                        || !(backgroundExecutor instanceof java.util.concurrent.Executor)) {
+                    Log.w(TAG, reason + ": Sony Bubble executors unavailable");
+                    return false;
+                }
+                java.lang.reflect.Constructor<?> bubbleConstructor = null;
+                for (java.lang.reflect.Constructor<?> constructor
+                        : bubbleClass.getDeclaredConstructors()) {
+                    Class<?>[] parameters = constructor.getParameterTypes();
+                    if (parameters.length == 7
+                            && parameters[0] == Intent.class
+                            && parameters[1] == UserHandle.class
+                            && parameters[2] == android.graphics.drawable.Icon.class
+                            && parameters[3] == bubbleTypeClass
+                            && parameters[4] == String.class
+                            && java.util.concurrent.Executor.class.isAssignableFrom(parameters[5])
+                            && java.util.concurrent.Executor.class.isAssignableFrom(parameters[6])) {
+                        bubbleConstructor = constructor;
+                        break;
+                    }
+                }
+                if (bubbleConstructor == null) {
+                    Log.w(TAG, reason + ": Sony TYPE_APP Bubble constructor unavailable");
+                    return false;
+                }
+                bubbleConstructor.setAccessible(true);
+                bubble = bubbleConstructor.newInstance(
+                        bubbleIntent, user, icon, appType, bubbleKey, mainExecutor, backgroundExecutor);
+            }
+
+            if (fromOverflow) {
+                Method dismissOverflow = findMethodSystemUi(bubbleData.getClass(),
+                        "dismissBubbleWithKey", int.class, String.class);
+                java.lang.reflect.Field intentField = findFieldSystemUi(bubble.getClass(), "mIntent");
+                if (dismissOverflow == null || intentField == null
+                        || !Intent.class.isAssignableFrom(intentField.getType())) {
+                    Log.w(TAG, reason + ": Sony overflow Bubble promotion API unavailable");
+                    return false;
+                }
+                dismissOverflow.invoke(bubbleData, 5, bubbleKey);
+                intentField.setAccessible(true);
+                intentField.set(bubble, bubbleIntent);
+            }
+
+            if (getInStack.invoke(bubbleData, bubbleKey) != null && !fromOverflow) {
+                boolean expanded = Boolean.TRUE.equals(getFieldSystemUi(bubbleData, "mExpanded"));
+                Object selectedBubble = getFieldSystemUi(bubbleData, "mSelectedBubble");
+                Object selectedKey = invokeSystemUi(selectedBubble, "getKey");
+                if (expanded && bubbleKey.equals(selectedKey)) {
+                    Method collapse = findMethodSystemUi(controller.getClass(), "collapseStack");
+                    if (collapse == null) {
+                        Log.w(TAG, reason + ": BubbleController.collapseStack unavailable");
+                        return false;
+                    }
+                    collapse.invoke(controller);
+                } else if (!expanded) {
+                    Method selectAndExpand = findCompatibleMethodByName(
+                            bubbleData.getClass(), "setSelectedBubbleAndExpandStack", bubble.getClass());
+                    if (selectAndExpand == null) {
+                        Log.w(TAG, reason + ": BubbleData select-and-expand API unavailable");
+                        return false;
+                    }
+                    selectAndExpand.invoke(bubbleData, bubble);
+                } else {
+                    Method select = findCompatibleMethodByName(
+                            bubbleData.getClass(), "setSelectedBubbleInternal", bubble.getClass());
+                    Method dispatch = findMethodSystemUi(bubbleData.getClass(), "dispatchPendingChanges");
+                    if (select == null || dispatch == null) {
+                        Log.w(TAG, reason + ": BubbleData selection APIs unavailable");
+                        return false;
+                    }
+                    select.invoke(bubbleData, bubble);
+                    dispatch.invoke(bubbleData);
+                }
+                Log.i(TAG, reason + ": selected existing Sony app Bubble for " + packageName);
+                return true;
+            }
+
+            Method setAutoExpand = findMethodSystemUi(
+                    bubble.getClass(), "setShouldAutoExpand", boolean.class);
+            Method inflateAndAdd = findMethodSystemUi(controller.getClass(), "inflateAndAdd",
+                    bubbleClass, boolean.class, boolean.class);
+            if (setAutoExpand == null || inflateAndAdd == null) {
+                Log.w(TAG, reason + ": Sony Bubble inflate/expand methods unavailable");
+                return false;
+            }
+            setAutoExpand.invoke(bubble, true);
+            inflateAndAdd.invoke(controller, bubble, true, false);
+            logDetailedInfo(context, reason + ": created/promoted Sony TYPE_APP Bubble"
+                    + " package=" + packageName + " key=" + bubbleKey
+                    + " intent=" + summarizeIntent(bubbleIntent));
+            Log.i(TAG, reason + ": opened app Bubble through Sony inflateAndAdd for " + packageName);
+            scheduleBubbleTaskSnapshots(
+                    context, packageName, reason, "sony-inflate-and-add", controller, bubbleKey, bubbleIntent);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, reason + ": Sony inflateAndAdd Bubble route failed: " + t.getMessage(), t);
+            return false;
+        }
+    }
+
     private static boolean launchAppBubbleThroughControllerApi(Object controller, Intent intent,
             UserHandle user, String packageName, String reason) {
         try {
@@ -4789,6 +4992,7 @@ public class MoreBubbleHookModule extends XposedModule {
                 }
             }
             Log.w(TAG, reason + ": BubbleController.showOrHideAppBubble API not found");
+            return launchAppBubbleViaInflateAndAdd(controller, intent, user, packageName, reason);
         } catch (Throwable t) {
             Log.w(TAG, reason + ": controller app-Bubble API failed: " + t.getMessage());
         }
