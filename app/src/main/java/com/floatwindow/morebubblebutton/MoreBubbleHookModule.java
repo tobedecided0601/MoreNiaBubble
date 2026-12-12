@@ -906,6 +906,10 @@ public class MoreBubbleHookModule extends XposedModule {
                         try {
                             int reason = (int) chain.getArg(0);
                             String key = (String) chain.getArg(keyArgIndex);
+                            if (reason == 10 && isRecentlyForcedBubble(key)) {
+                                Log.w(TAG, "SystemUI removed module-created Bubble after launch failure"
+                                        + " key=" + key);
+                            }
                             if ((reason == 4 || reason == 7 || reason == 14) && isRecentlyForcedBubble(key)) {
                                 Log.i(TAG, "keep forced bubble: skip dismiss reason=" + reason + " key=" + key);
                                 return null;
@@ -4872,12 +4876,6 @@ public class MoreBubbleHookModule extends XposedModule {
                     Log.w(TAG, reason + ": app-Bubble key collided with another Bubble");
                     return false;
                 }
-                java.lang.reflect.Field intentField =
-                        findFieldSystemUi(bubble.getClass(), "mIntent");
-                if (intentField != null && Intent.class.isAssignableFrom(intentField.getType())) {
-                    intentField.setAccessible(true);
-                    intentField.set(bubble, bubbleIntent);
-                }
             } else {
                 android.graphics.drawable.Icon icon =
                         buildAppBubbleIcon(controller, bubbleIntent, packageName);
@@ -4969,6 +4967,7 @@ public class MoreBubbleHookModule extends XposedModule {
                 return false;
             }
             setAutoExpand.invoke(bubble, true);
+            rememberForcedBubble(bubbleKey);
             inflateAndAdd.invoke(controller, bubble, true, false);
             logDetailedInfo(context, reason + ": created/promoted Sony TYPE_APP Bubble"
                     + " package=" + packageName + " key=" + bubbleKey
@@ -6626,17 +6625,8 @@ public class MoreBubbleHookModule extends XposedModule {
             if (bIntent.getPackage() == null && bIntent.getComponent() != null)
                 bIntent.setPackage(bIntent.getComponent().getPackageName());
 
-            // Set the exact top component for precise bubble targeting (for deep-linked / secondary activities)
-            Object topComponent = getField(task, "topActivity");
-            if (!(topComponent instanceof ComponentName)) {
-                topComponent = invoke(task, "getTopComponent");
-            }
-            if (topComponent instanceof ComponentName
-                    && bIntent.getPackage() != null
-                    && bIntent.getPackage().equals(
-                            ((ComponentName) topComponent).getPackageName())) {
-                bIntent.setComponent((ComponentName) topComponent);
-            }
+            // Use the task's base launch Intent. Its current top Activity may be an
+            // internal/non-exported screen that Bubble TaskView cannot start.
             bIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
 
