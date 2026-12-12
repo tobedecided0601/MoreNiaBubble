@@ -6014,6 +6014,28 @@ public class MoreBubbleHookModule extends XposedModule {
                 return null;
             });
         } catch (Throwable t) { Log.e(TAG, "Hook addMenuOptions: " + t.getMessage()); }
+
+        try {
+            Class<?> arrowTaskMenuClass =
+                    cl.loadClass("com.android.quickstep.views.TaskMenuViewWithArrow");
+            Method addMenuOptions = findMethod(arrowTaskMenuClass, "addMenuOptions");
+            if (addMenuOptions == null) throw new NoSuchMethodException("addMenuOptions");
+            hook(addMenuOptions).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Context ctx = ((View) chain.getThisObject()).getContext();
+                    if (ModuleSettings.isMenuEnabled(ctx)) {
+                        addBubbleMenuOption(chain.getThisObject(), cl, null);
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "addBubbleArrowMenuOption: " + t.getMessage());
+                }
+                return result;
+            });
+            Log.i(TAG, "Hooked TaskMenuViewWithArrow.addMenuOptions");
+        } catch (Throwable t) {
+            Log.e(TAG, "Hook TaskMenuViewWithArrow.addMenuOptions: " + t.getMessage());
+        }
     }
 
     // ==================== 操作栏按钮 ====================
@@ -6462,7 +6484,16 @@ public class MoreBubbleHookModule extends XposedModule {
             android.content.res.Resources res = ctx.getResources();
             String pkg = ctx.getPackageName();
 
-            ViewGroup optionLayout = (ViewGroup) findMethod(menuView.getClass(), "getOptionLayout").invoke(menuView);
+            Method getOptionLayout = findMethod(menuView.getClass(), "getOptionLayout");
+            Object optionLayoutObject = getOptionLayout != null
+                    ? getOptionLayout.invoke(menuView) : getField(menuView, "optionLayout");
+            if (!(optionLayoutObject instanceof ViewGroup)) {
+                int optionLayoutId = res.getIdentifier("menu_option_layout", "id", pkg);
+                optionLayoutObject = optionLayoutId != 0
+                        ? ((View) menuView).findViewById(optionLayoutId) : null;
+            }
+            ViewGroup optionLayout = optionLayoutObject instanceof ViewGroup
+                    ? (ViewGroup) optionLayoutObject : null;
             Object resolvedTaskContainer = suppliedTaskContainer;
             if (resolvedTaskContainer == null) {
                 resolvedTaskContainer = getField(menuView, "taskContainer");
