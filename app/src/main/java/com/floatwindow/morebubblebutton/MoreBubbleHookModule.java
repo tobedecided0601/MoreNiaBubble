@@ -4801,7 +4801,14 @@ public class MoreBubbleHookModule extends XposedModule {
                 return false;
             }
 
-            int userId = user.getIdentifier();
+            Method getUserIdentifier = findMethodSystemUi(UserHandle.class, "getIdentifier");
+            Object userIdentifier = getUserIdentifier != null
+                    ? getUserIdentifier.invoke(user) : null;
+            if (!(userIdentifier instanceof Integer)) {
+                Log.w(TAG, reason + ": UserHandle identifier API unavailable");
+                return false;
+            }
+            int userId = (Integer) userIdentifier;
             Method appBubbleKey = findMethodSystemUi(bubbleClass, "getAppBubbleKeyForApp",
                     String.class, UserHandle.class);
             // Sony's framework omits the helper but uses the standard Android app-Bubble key format.
