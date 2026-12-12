@@ -4,6 +4,15 @@
     <string name="bubble_button_label">Bubble</string>
     <string name="module_description">Add Bubble and Freeform actions to Recents and notifications.</string>
     <string name="settings_subtitle">Open apps as a Bubble or in Freeform.</string>
+    <string name="open_app_as_bubble_title">Open an app as a Bubble</string>
+    <string name="open_app_as_bubble_summary">Choose and confirm an installed app to open it in a Bubble.</string>
+    <string name="open_app_as_bubble_picker_title">Choose an app</string>
+    <string name="open_app_as_bubble_picker_summary">Select an app, then confirm before it opens as a Bubble.</string>
+    <string name="open_bubble_confirmation_title">Open %1$s as a Bubble?</string>
+    <string name="open_bubble_confirmation_summary">This sends a Bubble request for %1$s to System UI.</string>
+    <string name="open_bubble_confirm">Open as Bubble</string>
+    <string name="open_bubble_request_sent">Bubble request sent for %1$s.</string>
+    <string name="open_bubble_request_failed">Could not send Bubble request: %1$s</string>
     <string name="section_recents">Recents</string>
     <string name="section_recents_summary">Task card menu and bottom actions.</string>
     <string name="section_notifications">Notifications</string>

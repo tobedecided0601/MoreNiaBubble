@@ -88,6 +88,7 @@ public class MoreBubbleHookModule extends XposedModule {
     private static final AtomicBoolean sOpenBubbleReceiverRegistered = new AtomicBoolean();
     private static final String ACTION_OPEN_BUBBLE = "com.local.morebubble.OPEN_BUBBLE";
     private static final String EXTRA_OPEN_BUBBLE_PACKAGE = "pkg";
+    private static final String MODULE_PACKAGE_NAME = "com.floatwindow.morebubblebutton";
     private static final int NO_NOTIFICATION_USER_ID = -1;
     private static final BroadcastReceiver sOpenBubbleReceiver = new BroadcastReceiver() {
         @Override
@@ -1646,27 +1647,39 @@ public class MoreBubbleHookModule extends XposedModule {
             String senderPackage) {
         if (senderUid == Process.SHELL_UID) return true;
         try {
+            PackageManager packageManager = context.getPackageManager();
             Intent homeIntent = new Intent(Intent.ACTION_MAIN);
             homeIntent.addCategory(Intent.CATEGORY_HOME);
-            android.content.pm.ResolveInfo home = context.getPackageManager()
+            android.content.pm.ResolveInfo home = packageManager
                     .resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY);
+            String homePackage = home != null && home.activityInfo != null
+                    ? home.activityInfo.packageName : null;
+            int homeUid = home != null && home.activityInfo != null
+                    && home.activityInfo.applicationInfo != null
+                    ? home.activityInfo.applicationInfo.uid : -1;
+            int moduleUid;
+            try {
+                moduleUid = packageManager.getPackageUid(MODULE_PACKAGE_NAME, 0);
+            } catch (PackageManager.NameNotFoundException e) {
+                Log.w(TAG, "MoreBubble app package unavailable for sender validation");
+                moduleUid = -1;
+            }
             if (senderUid >= 0) {
-                return home != null
-                        && home.activityInfo != null
-                        && home.activityInfo.applicationInfo != null
-                        && home.activityInfo.applicationInfo.uid == senderUid;
+                boolean moduleSender = senderUid == moduleUid
+                        && (senderPackage == null || MODULE_PACKAGE_NAME.equals(senderPackage));
+                boolean homeSender = senderUid == homeUid
+                        && homePackage != null
+                        && (senderPackage == null || homePackage.equals(senderPackage));
+                return moduleSender || homeSender;
             }
             if (senderPackage == null) return false;
 
-            int packageUid = context.getPackageManager().getPackageUid(senderPackage, 0);
+            int packageUid = packageManager.getPackageUid(senderPackage, 0);
             if ("com.android.shell".equals(senderPackage)) {
                 return packageUid == Process.SHELL_UID;
             }
-            return home != null
-                    && home.activityInfo != null
-                    && home.activityInfo.applicationInfo != null
-                    && senderPackage.equals(home.activityInfo.packageName)
-                    && packageUid == home.activityInfo.applicationInfo.uid;
+            return (MODULE_PACKAGE_NAME.equals(senderPackage) && packageUid == moduleUid)
+                    || (senderPackage.equals(homePackage) && packageUid == homeUid);
         } catch (Throwable t) {
             Log.w(TAG, "Could not verify external Bubble sender: " + t.getMessage());
         }

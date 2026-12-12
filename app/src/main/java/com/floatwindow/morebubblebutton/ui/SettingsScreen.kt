@@ -1,5 +1,6 @@
 package com.floatwindow.morebubblebutton.ui
 
+import android.app.BroadcastOptions
 import android.content.Context
 import android.content.ComponentName
 import android.content.Intent
@@ -128,6 +129,10 @@ fun SettingsScreen() {
     var showBubbleCompatibilityDialog by remember { mutableStateOf(false) }
     var bubbleCompatibilityApps by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
     var loadingBubbleCompatibilityApps by remember { mutableStateOf(false) }
+    var showOpenBubblePicker by remember { mutableStateOf(false) }
+    var openBubbleApps by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
+    var loadingOpenBubbleApps by remember { mutableStateOf(false) }
+    var selectedOpenBubbleApp by remember { mutableStateOf<LaunchableApp?>(null) }
     var diagnosticsExpanded by remember { mutableStateOf(false) }
     var systemUiBubbleEnabled by remember { mutableStateOf(ModuleSettings.isSystemUiBubbleEnabled(ctx)) }
     var openMode by remember { mutableIntStateOf(ModuleSettings.getOpenMode(ctx)) }
@@ -184,6 +189,13 @@ fun SettingsScreen() {
             loadingBubbleCompatibilityApps = true
             bubbleCompatibilityApps = withContext(Dispatchers.IO) { loadLaunchableApps(ctx) }
             loadingBubbleCompatibilityApps = false
+        }
+    }
+    LaunchedEffect(showOpenBubblePicker) {
+        if (showOpenBubblePicker) {
+            loadingOpenBubbleApps = true
+            openBubbleApps = withContext(Dispatchers.IO) { loadLaunchableApps(ctx) }
+            loadingOpenBubbleApps = false
         }
     }
     BackHandler(enabled = showActionBarSettings) {
@@ -295,6 +307,17 @@ fun SettingsScreen() {
             }
         } else {
         item { HeaderCard() }
+
+        item {
+            SettingsCard {
+                PreferenceNavigationRow(
+                    icon = Icons.Default.Notifications,
+                    title = stringResource(R.string.open_app_as_bubble_title),
+                    summary = stringResource(R.string.open_app_as_bubble_summary),
+                    onClick = { showOpenBubblePicker = true }
+                )
+            }
+        }
 
         item {
             ExpandableSettingsCard(
@@ -680,9 +703,72 @@ fun SettingsScreen() {
             }
         )
     }
+    if (showOpenBubblePicker) {
+        OpenBubbleAppPickerDialog(
+            apps = openBubbleApps,
+            loading = loadingOpenBubbleApps,
+            onDismiss = { showOpenBubblePicker = false },
+            onSelect = { app ->
+                showOpenBubblePicker = false
+                selectedOpenBubbleApp = app
+            }
+        )
+    }
+    selectedOpenBubbleApp?.let { app ->
+        AlertDialog(
+            onDismissRequest = { selectedOpenBubbleApp = null },
+            title = {
+                Text(stringResource(R.string.open_bubble_confirmation_title, app.label))
+            },
+            text = {
+                Text(stringResource(R.string.open_bubble_confirmation_summary, app.packageName))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    selectedOpenBubbleApp = null
+                    sendOpenBubbleRequest(ctx, app.packageName)
+                }) {
+                    Text(stringResource(R.string.open_bubble_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedOpenBubbleApp = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
 }
 
 private data class LaunchableApp(val packageName: String, val label: String)
+
+private const val ACTION_OPEN_BUBBLE = "com.local.morebubble.OPEN_BUBBLE"
+private const val EXTRA_OPEN_BUBBLE_PACKAGE = "pkg"
+
+private fun sendOpenBubbleRequest(context: Context, packageName: String) {
+    try {
+        val request = Intent(ACTION_OPEN_BUBBLE)
+            .setPackage("com.android.systemui")
+            .putExtra(EXTRA_OPEN_BUBBLE_PACKAGE, packageName)
+        val options = BroadcastOptions.makeBasic()
+        options.setShareIdentityEnabled(true)
+        context.sendBroadcast(request, options.toBundle())
+        Toast.makeText(
+            context,
+            context.getString(R.string.open_bubble_request_sent, packageName),
+            Toast.LENGTH_SHORT
+        ).show()
+    } catch (e: Exception) {
+        Toast.makeText(
+            context,
+            context.getString(
+                R.string.open_bubble_request_failed,
+                e.message ?: e.javaClass.simpleName
+            ),
+            Toast.LENGTH_LONG
+        ).show()
+    }
+}
 
 private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
     val packageManager = context.packageManager
@@ -703,6 +789,104 @@ private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
     } catch (_: Throwable) {
         emptyList()
     }
+}
+
+@Composable
+private fun OpenBubbleAppPickerDialog(
+    apps: List<LaunchableApp>,
+    loading: Boolean,
+    onDismiss: () -> Unit,
+    onSelect: (LaunchableApp) -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    val filteredApps = remember(apps, search) {
+        apps.filter {
+            search.isBlank()
+                    || it.label.contains(search, ignoreCase = true)
+                    || it.packageName.contains(search, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.open_app_as_bubble_picker_title)) },
+        text = {
+            Column {
+                Text(
+                    text = stringResource(R.string.open_app_as_bubble_picker_summary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.bubble_compatibility_search)) }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                when {
+                    loading -> Text(
+                        text = stringResource(R.string.bubble_compatibility_loading),
+                        modifier = Modifier.padding(vertical = 16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    filteredApps.isEmpty() -> Text(
+                        text = stringResource(
+                            if (apps.isEmpty()) R.string.bubble_compatibility_no_apps
+                            else R.string.bubble_compatibility_no_matches
+                        ),
+                        modifier = Modifier.padding(vertical = 16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    else -> LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                        itemsIndexed(filteredApps, key = { _, app -> app.packageName }) { _, app ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(app) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AndroidView(
+                                    factory = { viewContext ->
+                                        android.widget.ImageView(viewContext).apply {
+                                            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                                            setImageDrawable(try {
+                                                viewContext.packageManager
+                                                    .getApplicationIcon(app.packageName)
+                                            } catch (_: Throwable) {
+                                                null
+                                            })
+                                        }
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(app.label, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        app.packageName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
 }
 
 @Composable
