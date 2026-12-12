@@ -146,7 +146,8 @@ public class MoreBubbleHookModule extends XposedModule {
     public void onPackageLoaded(PackageLoadedParam param) {
         String pkg = param.getPackageName();
         if ("com.google.android.apps.nexuslauncher".equals(pkg)
-                || "com.android.launcher3".equals(pkg)) {
+                || "com.android.launcher3".equals(pkg)
+                || "com.sonymobile.launcher".equals(pkg)) {
             mLauncherClassLoader = param.getDefaultClassLoader();
             hookLauncher(param);
         } else if ("com.android.systemui".equals(pkg) || "android".equals(pkg)) {
@@ -5911,8 +5912,10 @@ public class MoreBubbleHookModule extends XposedModule {
 
         // Hook OverviewActionsView.onFinishInflate
         try {
-            hook(cl.loadClass("com.android.quickstep.views.OverviewActionsView")
-                    .getMethod("onFinishInflate")).intercept(chain -> {
+            Class<?> actionsClass = cl.loadClass("com.android.quickstep.views.OverviewActionsView");
+            Method onFinishInflate = findMethod(actionsClass, "onFinishInflate");
+            if (onFinishInflate == null) throw new NoSuchMethodException("onFinishInflate");
+            hook(onFinishInflate).intercept(chain -> {
                 Object ret = chain.proceed();
                 try {
                     Context ctx = ((View) chain.getThisObject()).getContext();
@@ -5938,13 +5941,25 @@ public class MoreBubbleHookModule extends XposedModule {
 
         // Hook TaskMenuView.addMenuOptions
         try {
-            hook(cl.loadClass("com.android.quickstep.views.TaskMenuView")
-                    .getDeclaredMethod("addMenuOptions")).intercept(chain -> {
+            Class<?> taskMenuClass = cl.loadClass("com.android.quickstep.views.TaskMenuView");
+            Method addMenuOptions = null;
+            for (Method method : taskMenuClass.getDeclaredMethods()) {
+                if (method.getName().equals("addMenuOptions")
+                        && method.getParameterCount() <= 1) {
+                    addMenuOptions = method;
+                    if (method.getParameterCount() == 1) break;
+                }
+            }
+            if (addMenuOptions == null) throw new NoSuchMethodException("addMenuOptions");
+            Method selectedAddMenuOptions = addMenuOptions;
+            hook(selectedAddMenuOptions).intercept(chain -> {
                 chain.proceed();
                 try {
                     Context ctx = ((View) chain.getThisObject()).getContext();
                     if (ModuleSettings.isMenuEnabled(ctx))
-                        addBubbleMenuOption(chain.getThisObject(), cl);
+                        addBubbleMenuOption(chain.getThisObject(), cl,
+                                selectedAddMenuOptions.getParameterCount() == 0
+                                        ? null : chain.getArg(0));
                 } catch (Throwable t) { Log.e(TAG, "addBubbleMenuOption: " + t.getMessage()); }
                 return null;
             });
@@ -6386,14 +6401,24 @@ public class MoreBubbleHookModule extends XposedModule {
     // ==================== 菜单项注入 ====================
 
     @SuppressLint("DiscouragedApi")
-    private void addBubbleMenuOption(Object menuView, ClassLoader cl) {
+    private void addBubbleMenuOption(Object menuView, ClassLoader cl, Object suppliedTaskContainer) {
         try {
             Context ctx = ((View) menuView).getContext();
             android.content.res.Resources res = ctx.getResources();
             String pkg = ctx.getPackageName();
 
             ViewGroup optionLayout = (ViewGroup) findMethod(menuView.getClass(), "getOptionLayout").invoke(menuView);
-            Object taskContainer = findMethod(menuView.getClass(), "getTaskContainer").invoke(menuView);
+            Object resolvedTaskContainer = suppliedTaskContainer;
+            if (resolvedTaskContainer == null) {
+                resolvedTaskContainer = getField(menuView, "taskContainer");
+            }
+            if (resolvedTaskContainer == null) {
+                Method getTaskContainer = findMethod(menuView.getClass(), "getTaskContainer");
+                if (getTaskContainer != null) {
+                    resolvedTaskContainer = getTaskContainer.invoke(menuView);
+                }
+            }
+            final Object taskContainer = resolvedTaskContainer;
             if (optionLayout == null || taskContainer == null) return;
 
             ViewGroup menuItem = (ViewGroup) android.view.LayoutInflater.from(ctx)
@@ -6431,8 +6456,11 @@ public class MoreBubbleHookModule extends XposedModule {
                     if (intent != null) {
                         Object recentsView = null;
                         try {
-                            Object taskView = findMethod(menuView.getClass(), "getTaskView")
-                                    .invoke(menuView);
+                            Object taskView = getField(menuView, "taskView");
+                            if (taskView == null) {
+                                Method getTaskView = findMethod(menuView.getClass(), "getTaskView");
+                                if (getTaskView != null) taskView = getTaskView.invoke(menuView);
+                            }
                             if (taskView != null) {
                                 recentsView = findMethod(taskView.getClass(), "getRecentsView")
                                         .invoke(taskView);
@@ -6707,7 +6735,14 @@ public class MoreBubbleHookModule extends XposedModule {
                 Log.w(TAG, "Recents Bubble SystemUiProxy.showAppBubble API not found");
                 return false;
             }
-            showAppBubble.invoke(proxy, bIntent, userHandle, entryPoint, null);
+            Class<?>[] parameters = showAppBubble.getParameterTypes();
+            if (parameters.length == 2) {
+                showAppBubble.invoke(proxy, bIntent, userHandle);
+            } else if (parameters.length == 3) {
+                showAppBubble.invoke(proxy, bIntent, userHandle, null);
+            } else {
+                showAppBubble.invoke(proxy, bIntent, userHandle, entryPoint, null);
+            }
             Log.i(TAG, "Recents Bubble launched through SystemUiProxy.showAppBubble");
             return true;
         } catch (Throwable t) { Log.e(TAG, "bubbleCurrentTask: " + t.getMessage()); }
@@ -6716,22 +6751,39 @@ public class MoreBubbleHookModule extends XposedModule {
 
     private static Method findShowAppBubbleMethod(Class<?> proxyClass, Intent intent,
             Object userHandle, Object entryPoint) {
+        Method bestMatch = null;
+        int bestScore = 0;
         for (Method method : proxyClass.getMethods()) {
             Class<?>[] parameters = method.getParameterTypes();
-            if (!method.getName().equals("showAppBubble") || parameters.length != 4
+            if (!method.getName().equals("showAppBubble")
+                    || parameters.length < 2
                     || !parameters[0].isAssignableFrom(intent.getClass())
                     || !parameters[1].isInstance(userHandle)) {
                 continue;
             }
-            boolean entryPointMatches = entryPoint != null
-                    ? parameters[2].isInstance(entryPoint)
-                    : "EntryPoint".equals(parameters[2].getSimpleName());
-            boolean locationMatches = "BubbleBarLocation".equals(parameters[3].getSimpleName());
-            if (!entryPointMatches || !locationMatches) continue;
-            method.setAccessible(true);
-            return method;
+            int score;
+            if (parameters.length == 2) {
+                score = 1;
+            } else if (parameters.length == 3
+                    && "BubbleBarLocation".equals(parameters[2].getSimpleName())) {
+                score = 2;
+            } else if (parameters.length == 4) {
+                boolean entryPointMatches = entryPoint != null
+                        ? parameters[2].isInstance(entryPoint)
+                        : "EntryPoint".equals(parameters[2].getSimpleName());
+                boolean locationMatches =
+                        "BubbleBarLocation".equals(parameters[3].getSimpleName());
+                if (!entryPointMatches || !locationMatches) continue;
+                score = 3;
+            } else {
+                continue;
+            }
+            if (score > bestScore) {
+                bestMatch = method;
+                bestScore = score;
+            }
         }
-        return null;
+        return bestMatch;
     }
 
     private void dismissOverview(Context ctx, Object recentsView) {

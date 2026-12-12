@@ -1577,10 +1577,11 @@ private fun restartSystemUi(ctx: android.content.Context) {
             if (rootCheck.timedOut || rootCheck.exitCode != 0 || !rootCheck.output.contains("uid=0")) {
                 false
             } else {
-                // EvolutionX uses NexusLauncher; keep Launcher3 as a fallback for other ROM builds.
+                // Include Sony's Launcher3-based Xperia Home for Recents hooks.
                 listOf(
                     "com.google.android.apps.nexuslauncher",
                     "com.android.launcher3",
+                    "com.sonymobile.launcher",
                     "com.android.systemui"
                 ).forEach { packageName ->
                     // An absent package must not make the whole restart operation fail.

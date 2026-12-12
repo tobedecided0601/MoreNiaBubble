@@ -36,7 +36,7 @@ MoreBubbleButton 是一个 Android/Xposed 模块，为 Pixel Launcher 最近任�
 
 - Android 16+ (API 36+)
 - 已安装 LSPosed / KernelSU + Zygisk
-- Pixel Launcher (NexusLauncher)
+- Pixel Launcher (NexusLauncher) or Sony Xperia Home (`com.sonymobile.launcher`)
 - SystemUI 通知气泡功能需要把作用域同时勾选到 `com.android.systemui`
 - 当前主要实机验证环境：Evolution 17
 - Lunaris AOSP 3.12：已验证通知注入兼容路径；其他功能和其他版本仍需单独测试
@@ -48,8 +48,9 @@ MoreBubbleButton 是一个 Android/Xposed 模块，为 Pixel Launcher 最近任�
 3. 设置作用域：
    - `com.google.android.apps.nexuslauncher`
    - `com.android.launcher3`（如设备使用该包名）
+   - `com.sonymobile.launcher`（Sony Xperia Home）
    - `com.android.systemui`（通知中心气泡按钮必需）
-4. 强制停止 Pixel Launcher / SystemUI，或重启设备
+4. 强制停止对应启动器 / SystemUI，或重启设备
 
 ## 使用
 
@@ -87,13 +88,13 @@ MoreBubbleButton 是一个 Android/Xposed 模块，为 Pixel Launcher 最近任�
 | 按钮位置 | 位于 Recents 设置卡中；仅开启底部操作栏时展开 | 跟随原按钮 |
 | X 轴 | 水平位置，支持滑杆和 `+` / `−` 精调 | 50% |
 | Y 轴 | 垂直位置，支持滑杆和 `+` / `−` 精调 | 50% |
-| 重启启动器 + 系统界面 | 通过 root 重启 Pixel Launcher / SystemUI 使设置生效 | - |
+| 重启启动器 + 系统界面 | 通过 root 重启 Pixel / Xperia Home / SystemUI 使设置生效 | - |
 
 ## 技术实现
 
-基于 [libxposed API 102](https://github.com/libxposed/api)，Hook Pixel Launcher 与 SystemUI。当前实现以 Evolution 17 的类结构和运行行为为主要适配目标，并对 Lunaris AOSP 3.12 的通知 hook 签名保留兼容路径。
+基于 [libxposed API 102](https://github.com/libxposed/api)，Hook Pixel Launcher、Sony Xperia Home 与 SystemUI。Xperia Home 的 Recents hooks 按 SOG13 Android 16 APK 中确认的 Quickstep 类与 Sony `SystemUiProxy.showAppBubble` API 适配；需要在目标设备上验证运行效果。当前 Evolution 17 为主要实机验证环境，并对 Lunaris AOSP 3.12 的通知 hook 签名保留兼容路径。
 
-### Pixel Launcher
+### Pixel Launcher / Xperia Home
 
 | Hook 目标 | 方法 | 作用 |
 |-----------|------|------|
