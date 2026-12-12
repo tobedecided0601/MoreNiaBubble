@@ -6,7 +6,6 @@ import android.app.ActivityManager;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.annotation.SuppressLint;
-import android.app.role.RoleManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -89,6 +88,7 @@ public class MoreBubbleHookModule extends XposedModule {
     private static final AtomicBoolean sOpenBubbleReceiverRegistered = new AtomicBoolean();
     private static final String ACTION_OPEN_BUBBLE = "com.local.morebubble.OPEN_BUBBLE";
     private static final String EXTRA_OPEN_BUBBLE_PACKAGE = "pkg";
+    private static final int NO_NOTIFICATION_USER_ID = -1;
     private static final BroadcastReceiver sOpenBubbleReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -1626,7 +1626,7 @@ public class MoreBubbleHookModule extends XposedModule {
                             entryPoint,
                             "external broadcast",
                             false,
-                            user.getIdentifier(),
+                            NO_NOTIFICATION_USER_ID,
                             new AtomicBoolean(false));
                     if (!expanded) {
                         Log.w(TAG, "External Bubble request failed for " + finalPackageName);
@@ -1644,17 +1644,14 @@ public class MoreBubbleHookModule extends XposedModule {
         if (senderUid == Process.SHELL_UID) return true;
         if (senderUid < 0) return false;
         try {
-            RoleManager roleManager = context.getSystemService(RoleManager.class);
-            if (roleManager == null) return false;
-            List<String> homePackages = roleManager.getRoleHolders(RoleManager.ROLE_HOME);
-            String[] senderPackages = context.getPackageManager().getPackagesForUid(senderUid);
-            if (homePackages == null || senderPackages == null) return false;
-            for (String senderPackage : senderPackages) {
-                if (!homePackages.contains(senderPackage)) continue;
-                if (context.getPackageManager().getApplicationInfo(senderPackage, 0).uid == senderUid) {
-                    return true;
-                }
-            }
+            Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+            homeIntent.addCategory(Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo home = context.getPackageManager()
+                    .resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY);
+            return home != null
+                    && home.activityInfo != null
+                    && home.activityInfo.applicationInfo != null
+                    && home.activityInfo.applicationInfo.uid == senderUid;
         } catch (Throwable t) {
             Log.w(TAG, "Could not verify external Bubble sender: " + t.getMessage());
         }
