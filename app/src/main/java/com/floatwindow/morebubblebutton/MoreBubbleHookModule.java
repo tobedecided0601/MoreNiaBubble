@@ -1617,8 +1617,8 @@ public class MoreBubbleHookModule extends XposedModule {
                     Object entryPoint = findEntryPoint(
                             finalController.getClass().getClassLoader(), "NOTIFICATION");
                     if (entryPoint == null) {
-                        Log.w(TAG, "External Bubble request: EntryPoint.NOTIFICATION unavailable");
-                        return;
+                        Log.w(TAG, "External Bubble request: EntryPoint unavailable; "
+                                + "trying the controller app-Bubble API");
                     }
                     boolean expanded = launchNotificationBubbleRoute(
                             finalController,
@@ -3679,6 +3679,11 @@ public class MoreBubbleHookModule extends XposedModule {
             return true;
         }
 
+        if (entryPoint == null) {
+            return launchAppBubbleThroughControllerApi(
+                    controller, intent, user, packageName, reason);
+        }
+
         Method legacyExpand = findLegacyAppBubbleExpandMethod(controller, entryPoint);
         if (legacyExpand != null) {
             legacyExpand.invoke(controller, intent, user, entryPoint, null);
@@ -4667,6 +4672,9 @@ public class MoreBubbleHookModule extends XposedModule {
     private static boolean expandAppBubbleNewApi(Object controller, Intent intent, UserHandle user,
             Object entryPoint, String pkg, String reason) {
         try {
+            if (entryPoint == null) {
+                return launchAppBubbleThroughControllerApi(controller, intent, user, pkg, reason);
+            }
             Log.i(TAG, reason + ": using TYPE_APP bubble API for " + pkg
                     + " target=" + summarizeIntent(intent));
             ClassLoader cl = controller.getClass().getClassLoader();
@@ -4753,6 +4761,38 @@ public class MoreBubbleHookModule extends XposedModule {
             Log.w(TAG, reason + ": app bubble new api failed: " + t.getMessage());
             return false;
         }
+    }
+
+    private static boolean launchAppBubbleThroughControllerApi(Object controller, Intent intent,
+            UserHandle user, String packageName, String reason) {
+        try {
+            for (Class<?> type = controller.getClass(); type != null; type = type.getSuperclass()) {
+                for (Method method : type.getDeclaredMethods()) {
+                    Class<?>[] parameters = method.getParameterTypes();
+                    if (!method.getName().equals("showOrHideAppBubble")
+                            || parameters.length != 3
+                            || parameters[0] != Intent.class
+                            || parameters[1] != UserHandle.class
+                            || parameters[2] != android.graphics.drawable.Icon.class) {
+                        continue;
+                    }
+                    method.setAccessible(true);
+                    android.graphics.drawable.Icon icon =
+                            buildAppBubbleIcon(controller, intent, packageName);
+                    method.invoke(controller, intent, user, icon);
+                    Log.i(TAG, reason + ": requested app Bubble through "
+                            + type.getName() + ".showOrHideAppBubble for " + packageName);
+                    Context context = (Context) getFieldSystemUi(controller, "mContext");
+                    scheduleBubbleTaskSnapshots(context, packageName, reason,
+                            "show-or-hide-app", controller, null, intent);
+                    return true;
+                }
+            }
+            Log.w(TAG, reason + ": BubbleController.showOrHideAppBubble API not found");
+        } catch (Throwable t) {
+            Log.w(TAG, reason + ": controller app-Bubble API failed: " + t.getMessage());
+        }
+        return false;
     }
 
     private static android.graphics.drawable.Icon buildAppBubbleIcon(Object controller, Intent intent, String pkg) {
