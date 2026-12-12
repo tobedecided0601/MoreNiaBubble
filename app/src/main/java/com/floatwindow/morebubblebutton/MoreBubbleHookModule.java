@@ -4872,6 +4872,12 @@ public class MoreBubbleHookModule extends XposedModule {
                     Log.w(TAG, reason + ": app-Bubble key collided with another Bubble");
                     return false;
                 }
+                java.lang.reflect.Field intentField =
+                        findFieldSystemUi(bubble.getClass(), "mIntent");
+                if (intentField != null && Intent.class.isAssignableFrom(intentField.getType())) {
+                    intentField.setAccessible(true);
+                    intentField.set(bubble, bubbleIntent);
+                }
             } else {
                 android.graphics.drawable.Icon icon =
                         buildAppBubbleIcon(controller, bubbleIntent, packageName);
@@ -4930,12 +4936,7 @@ public class MoreBubbleHookModule extends XposedModule {
                 Object selectedBubble = getFieldSystemUi(bubbleData, "mSelectedBubble");
                 Object selectedKey = invokeSystemUi(selectedBubble, "getKey");
                 if (expanded && bubbleKey.equals(selectedKey)) {
-                    Method collapse = findMethodSystemUi(controller.getClass(), "collapseStack");
-                    if (collapse == null) {
-                        Log.w(TAG, reason + ": BubbleController.collapseStack unavailable");
-                        return false;
-                    }
-                    collapse.invoke(controller);
+                    Log.i(TAG, reason + ": Sony app Bubble is already expanded for " + packageName);
                 } else if (!expanded) {
                     Method selectAndExpand = findCompatibleMethodByName(
                             bubbleData.getClass(), "setSelectedBubbleAndExpandStack", bubble.getClass());
@@ -5007,7 +5008,7 @@ public class MoreBubbleHookModule extends XposedModule {
                     return true;
                 }
             }
-            Log.w(TAG, reason + ": BubbleController.showOrHideAppBubble API not found");
+            Log.i(TAG, reason + ": Sony app-Bubble API unavailable; using inflateAndAdd route");
             return launchAppBubbleViaInflateAndAdd(controller, intent, user, packageName, reason);
         } catch (Throwable t) {
             Log.w(TAG, reason + ": controller app-Bubble API failed: " + t.getMessage());
@@ -5708,7 +5709,9 @@ public class MoreBubbleHookModule extends XposedModule {
             for (Object e : values) {
                 if (name.equals(e.toString())) return e;
             }
-        } catch (Throwable t) { Log.w(TAG, "findEntryPoint: " + t.getMessage()); }
+        } catch (Throwable t) {
+            Log.i(TAG, "Bubble EntryPoint API unavailable: " + t.getMessage());
+        }
         return null;
     }
 
@@ -5918,13 +5921,61 @@ public class MoreBubbleHookModule extends XposedModule {
             hook(onFinishInflate).intercept(chain -> {
                 Object ret = chain.proceed();
                 try {
-                    Context ctx = ((View) chain.getThisObject()).getContext();
+                    Object actionsView = chain.getThisObject();
+                    Context ctx = ((View) actionsView).getContext();
+                    hideUnwantedRecentsActions(actionsView, ctx);
                     if (ModuleSettings.isActionBarEnabled(ctx))
-                        injectBubbleButton(chain.getThisObject(), cl);
+                        injectBubbleButton(actionsView, cl);
                 } catch (Throwable t) { Log.e(TAG, "inject failed", t); }
                 return ret;
             });
         } catch (Throwable t) { Log.e(TAG, "Hook onFinishInflate: " + t.getMessage()); }
+
+        try {
+            Class<?> actionsClass = cl.loadClass("com.android.quickstep.views.OverviewActionsView");
+            Method updateHiddenFlags = findMethod(
+                    actionsClass, "updateHiddenFlags", int.class, boolean.class);
+            if (updateHiddenFlags == null) throw new NoSuchMethodException("updateHiddenFlags");
+            hook(updateHiddenFlags).intercept(chain -> {
+                Object ret = chain.proceed();
+                hideUnwantedRecentsActions(chain.getThisObject(),
+                        ((View) chain.getThisObject()).getContext());
+                return ret;
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "Hook OverviewActionsView.updateHiddenFlags: " + t.getMessage());
+        }
+
+        try {
+            Class<?> clearAllClass = cl.loadClass("com.android.quickstep.views.ClearAllButton");
+            for (java.lang.reflect.Constructor<?> constructor
+                    : clearAllClass.getDeclaredConstructors()) {
+                hook(constructor).intercept(chain -> {
+                    Object result = chain.proceed();
+                    ((View) chain.getThisObject()).setVisibility(View.GONE);
+                    return result;
+                });
+            }
+            Log.i(TAG, "Hooked ClearAllButton constructors");
+        } catch (Throwable t) {
+            Log.w(TAG, "Hook ClearAllButton: " + t.getMessage());
+        }
+        try {
+            Class<?> clearAllClass = cl.loadClass("com.android.quickstep.views.ClearAllButton");
+            Method onLayout = findMethod(clearAllClass, "onLayout",
+                    boolean.class, int.class, int.class, int.class, int.class);
+            if (onLayout == null) throw new NoSuchMethodException("onLayout");
+            hook(onLayout).intercept(chain -> {
+                Object result = chain.proceed();
+                View clearAll = (View) chain.getThisObject();
+                if (clearAll.getVisibility() != View.GONE) {
+                    clearAll.setVisibility(View.GONE);
+                }
+                return result;
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "Hook ClearAllButton.onLayout: " + t.getMessage());
+        }
 
         // Hook OverviewActionsView.onClick
         try {
@@ -5932,7 +5983,7 @@ public class MoreBubbleHookModule extends XposedModule {
                     .getMethod("onClick", View.class)).intercept(chain -> {
                 View v = (View) chain.getArg(0);
                 if (isBottomActionButton(v)) {
-                    onBottomActionClick(v, "freeform_button".equals(v.getTag()));
+                    onBottomActionClick(v);
                     return null;
                 }
                 return chain.proceed();
@@ -5968,6 +6019,19 @@ public class MoreBubbleHookModule extends XposedModule {
 
     // ==================== 操作栏按钮 ====================
 
+    private static void hideUnwantedRecentsActions(Object actionsView, Context context) {
+        if (!(actionsView instanceof View) || context == null) return;
+        android.content.res.Resources resources = context.getResources();
+        String packageName = context.getPackageName();
+        for (String idName : new String[]{"action_screenshot", "action_clearall"}) {
+            int id = resources.getIdentifier(idName, "id", packageName);
+            View action = id != 0 ? ((View) actionsView).findViewById(id) : null;
+            if (action != null && action.getVisibility() != View.GONE) {
+                action.setVisibility(View.GONE);
+            }
+        }
+    }
+
     @SuppressLint("DiscouragedApi")
     private void injectBubbleButton(Object actionsView, ClassLoader cl) {
         Context ctx = ((View) actionsView).getContext();
@@ -5975,53 +6039,37 @@ public class MoreBubbleHookModule extends XposedModule {
         String pkg = ctx.getPackageName();
         ViewGroup actionsParent = (ViewGroup) actionsView;
         boolean showBubble = ModuleSettings.isActionBarBubbleEnabled(ctx);
-        boolean showFreeform = ModuleSettings.isActionBarFreeformEnabled(ctx);
-        boolean freeformFirst = ModuleSettings.getActionBarOrder(ctx) == 0;
         int positionMode = ModuleSettings.getPositionMode(ctx);
+
+        removeSecondRowActions();
+        if (!showBubble) return;
 
         int nativeRowId = res.getIdentifier(
                 "second_overview_actions_container", "id", pkg);
         View nativeSecondRow = nativeRowId != 0
                 ? actionsParent.findViewById(nativeRowId) : null;
         if (positionMode == 1 && nativeSecondRow instanceof ViewGroup) {
-            removeSecondRowActions();
-            if (freeformFirst) {
-                if (showFreeform) addToNativeActionRow(ctx, (ViewGroup) nativeSecondRow,
-                        res, pkg, true);
-                if (showBubble) addToNativeActionRow(ctx, (ViewGroup) nativeSecondRow,
-                        res, pkg, false);
-            } else {
-                if (showBubble) addToNativeActionRow(ctx, (ViewGroup) nativeSecondRow,
-                        res, pkg, false);
-                if (showFreeform) addToNativeActionRow(ctx, (ViewGroup) nativeSecondRow,
-                        res, pkg, true);
-            }
+            addToNativeActionRow(ctx, (ViewGroup) nativeSecondRow, res, pkg);
             Log.i(TAG, "Second-row mode: using host native icon-only action row");
             return;
         }
 
-        if (positionMode == 0) removeSecondRowActions();
-        boolean[] order = freeformFirst ? new boolean[]{true, false}
-                : new boolean[]{false, true};
-        for (boolean freeform : order) {
-            if ((freeform && !showFreeform) || (!freeform && !showBubble)) continue;
-            Button btn = createBottomActionButton(ctx, res, pkg, freeform);
-            if (positionMode == 0) addToActionButtons(actionsParent, btn, res, pkg);
-            else ensureSecondRow(actionsParent, btn, res, pkg);
-        }
+        Button btn = createBottomActionButton(ctx, res, pkg);
+        if (positionMode == 0) addToActionButtons(actionsParent, btn, res, pkg);
+        else ensureSecondRow(actionsParent, btn, res, pkg);
     }
 
     @SuppressLint("DiscouragedApi")
     private void addToNativeActionRow(Context ctx, ViewGroup row,
-            android.content.res.Resources res, String pkg, boolean freeform) {
-        String tag = freeform ? "freeform_button" : "bubble_button";
+            android.content.res.Resources res, String pkg) {
+        String tag = "bubble_button";
         for (int i = 0; i < row.getChildCount(); i++) {
             View child = row.getChildAt(i);
             if (tag.equals(child.getTag())) return;
         }
 
         View sampleButton = findNativeActionSample(row, res, pkg);
-        ImageButton button = createNativeActionButton(ctx, res, pkg, freeform, sampleButton);
+        ImageButton button = createNativeActionButton(ctx, res, pkg, sampleButton);
         int spacerWidth = getNativeActionSpacerWidth(row, res, pkg);
         Space spacer = new Space(ctx);
         spacer.setTag(tag + "_spacing");
@@ -6064,12 +6112,11 @@ public class MoreBubbleHookModule extends XposedModule {
     }
 
     private ImageButton createNativeActionButton(Context ctx,
-            android.content.res.Resources res, String pkg, boolean freeform, View sample) {
+            android.content.res.Resources res, String pkg, View sample) {
         int styleId = res.getIdentifier("OverviewActionButton", "style", pkg);
         ImageButton button = styleId != 0
                 ? new ImageButton(ctx, null, 0, styleId) : new ImageButton(ctx);
-        android.graphics.drawable.Drawable icon = freeform
-                ? getFreeformActionIcon(ctx, res, pkg) : getBubbleActionIcon(ctx, res, pkg);
+        android.graphics.drawable.Drawable icon = getBubbleActionIcon(ctx, res, pkg);
         button.setImageDrawable(icon);
         if (sample instanceof ImageView) {
             ImageView imageSample = (ImageView) sample;
@@ -6104,11 +6151,11 @@ public class MoreBubbleHookModule extends XposedModule {
             button.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
-        String label = freeform ? getFreeformLabel(ctx) : getBubbleButtonLabel(ctx);
+        String label = getBubbleButtonLabel(ctx);
         button.setContentDescription(label);
         button.setTooltipText(label);
-        button.setTag(freeform ? "freeform_button" : "bubble_button");
-        button.setOnClickListener(v -> onBottomActionClick(v, freeform));
+        button.setTag("bubble_button");
+        button.setOnClickListener(this::onBottomActionClick);
         return button;
     }
 
@@ -6117,9 +6164,7 @@ public class MoreBubbleHookModule extends XposedModule {
     }
 
     private static boolean isBottomActionButton(View view) {
-        if (view == null || view.getTag() == null) return false;
-        String tag = view.getTag().toString();
-        return "bubble_button".equals(tag) || "freeform_button".equals(tag);
+        return view != null && "bubble_button".equals(view.getTag());
     }
 
     private void removeSecondRowActions() {
@@ -6132,7 +6177,10 @@ public class MoreBubbleHookModule extends XposedModule {
         }
         ViewGroup row = (ViewGroup) sSecondRow;
         for (int i = row.getChildCount() - 1; i >= 0; i--) {
-            if (isBottomActionButton(row.getChildAt(i))) row.removeViewAt(i);
+            Object tag = row.getChildAt(i).getTag();
+            if ("bubble_button".equals(tag) || "freeform_button".equals(tag)) {
+                row.removeViewAt(i);
+            }
         }
         if (row.getChildCount() == 0) parent.removeView(row);
         sSecondRow = null;
@@ -6205,41 +6253,49 @@ public class MoreBubbleHookModule extends XposedModule {
             if (child.getTag() != null && child.getTag().equals(btn.getTag())) return;
         }
 
-        // 添加到末尾
-        ViewGroup.MarginLayoutParams mlp = new ViewGroup.MarginLayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams actionParams = null;
+        for (String sampleName : new String[]{"action_popup_window", "action_mw_switch"}) {
+            int sampleId = res.getIdentifier(sampleName, "id", pkg);
+            View sample = sampleId != 0 ? actionsParent.findViewById(sampleId) : null;
+            if (sample != null && sample.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                actionParams = new LinearLayout.LayoutParams(
+                        (LinearLayout.LayoutParams) sample.getLayoutParams());
+                break;
+            }
+        }
+        if (actionParams == null) {
+            actionParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
         int spId = res.getIdentifier("overview_actions_button_spacing", "dimen", pkg);
-        if (spId != 0) mlp.setMarginStart(res.getDimensionPixelSize(spId));
-        btn.setLayoutParams(mlp);
+        if (spId != 0) actionParams.setMarginStart(res.getDimensionPixelSize(spId));
+        btn.setLayoutParams(actionParams);
         actionButtons.addView(btn);
 
         Log.i(TAG, btn.getTag() + " added to action_buttons (follow mode)");
     }
 
-    private boolean isClearAllButton(View child) {
-        try { return mLauncherClassLoader.loadClass("com.android.quickstep.views.ClearAllButton").isInstance(child); }
-        catch (Throwable t) { return false; }
-    }
-
     @SuppressLint("DiscouragedApi")
     private Button createBottomActionButton(Context ctx, android.content.res.Resources res,
-            String pkg, boolean freeform) {
+            String pkg) {
         int styleId = res.getIdentifier("OverviewActionButton.Blur", "style", pkg);
         if (styleId == 0) styleId = res.getIdentifier("OverviewActionButton", "style", pkg);
         Button btn = (styleId != 0) ? new Button(ctx, null, 0, styleId) : new Button(ctx);
-        String label = freeform ? getFreeformLabel(ctx) : getBubbleButtonLabel(ctx);
+        String label = getBubbleButtonLabel(ctx);
         btn.setText(label);
         btn.setContentDescription(label);
         btn.setTooltipText(label);
         btn.setId(View.generateViewId());
-        btn.setTag(freeform ? "freeform_button" : "bubble_button");
+        btn.setTag("bubble_button");
 
-        // 图标
-        android.graphics.drawable.Drawable icon = freeform
-                ? getFreeformActionIcon(ctx, res, pkg) : getBubbleActionIcon(ctx, res, pkg);
-        if (icon != null) btn.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null);
+        android.graphics.drawable.Drawable icon = getBubbleActionIcon(ctx, res, pkg);
+        if (icon != null) btn.setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null);
+        btn.setCompoundDrawablePadding((int) (4 * ctxDensity(ctx) + 0.5f));
+        btn.setGravity(Gravity.CENTER);
+        btn.setMaxLines(2);
+        btn.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
-        btn.setOnClickListener(v -> onBottomActionClick(v, freeform));
+        btn.setOnClickListener(v -> onBottomActionClick(v));
         return btn;
     }
 
@@ -6429,7 +6485,7 @@ public class MoreBubbleHookModule extends XposedModule {
 
             View iconView = menuItem.findViewById(res.getIdentifier("icon", "id", pkg));
             if (iconView != null) {
-                android.graphics.drawable.Drawable icon = getConfiguredActionIcon(ctx, res, pkg);
+                android.graphics.drawable.Drawable icon = getBubbleActionIcon(ctx, res, pkg);
                 int tintId = res.getIdentifier("materialColorOnSurface", "color", pkg);
                 if (icon != null) {
                     if (tintId != 0) icon.setTint(res.getColor(tintId, ctx.getTheme()));
@@ -6439,7 +6495,7 @@ public class MoreBubbleHookModule extends XposedModule {
 
             View tv = menuItem.findViewById(res.getIdentifier("text", "id", pkg));
             if (tv instanceof android.widget.TextView)
-                ((android.widget.TextView) tv).setText(getConfiguredOpenLabel(ctx));
+                ((android.widget.TextView) tv).setText(getBubbleButtonLabel(ctx));
 
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) menuItem.getLayoutParams();
             lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -6454,24 +6510,10 @@ public class MoreBubbleHookModule extends XposedModule {
                     Intent intent = (Intent) getField(key, "baseIntent");
                     int userId = getField(key, "userId") != null ? (int) getField(key, "userId") : 0;
                     if (intent != null) {
-                        Object recentsView = null;
-                        try {
-                            Object taskView = getField(menuView, "taskView");
-                            if (taskView == null) {
-                                Method getTaskView = findMethod(menuView.getClass(), "getTaskView");
-                                if (getTaskView != null) taskView = getTaskView.invoke(menuView);
-                            }
-                            if (taskView != null) {
-                                recentsView = findMethod(taskView.getClass(), "getRecentsView")
-                                        .invoke(taskView);
-                            }
-                        } catch (Throwable ignored) {}
                         findMethod(menuView.getClass(), "close", boolean.class).invoke(menuView, true);
-                        if (openTaskFromRecents(ctx, intent, task, userId)
-                                && recentsView != null) {
-                            Object targetRecentsView = recentsView;
-                            new android.os.Handler(Looper.getMainLooper()).postDelayed(
-                                    () -> dismissOverview(ctx, targetRecentsView), 200);
+                        if (!openTaskFromRecents(ctx, intent, task, userId)) {
+                            Toast.makeText(ctx, "Could not open this app as a Bubble",
+                                    Toast.LENGTH_SHORT).show();
                         }
                     }
                 } catch (Throwable t) { Log.e(TAG, "menu click: " + t.getMessage()); }
@@ -6483,7 +6525,7 @@ public class MoreBubbleHookModule extends XposedModule {
 
     // ==================== 气泡触发 ====================
 
-    private void onBottomActionClick(View actionView, boolean freeform) {
+    private void onBottomActionClick(View actionView) {
         Object rv = findVisibleRecentsView(actionView);
         if (rv == null || !isActionBarInVisibleRecents(actionView, rv)) {
             Log.i(TAG, "Ignore bottom action bar click outside visible RecentsView");
@@ -6503,14 +6545,12 @@ public class MoreBubbleHookModule extends XposedModule {
             int userId = getField(key, "userId") != null ? (int) getField(key, "userId") : 0;
             if (intent == null) return;
 
-            if (openTaskFromRecents(ctx, intent, task, userId, freeform)) {
-                Object recentsView = rv;
-                new android.os.Handler(Looper.getMainLooper()).postDelayed(
-                        () -> dismissOverview(ctx, recentsView), 200);
+            if (!openTaskFromRecents(ctx, intent, task, userId)) {
+                Toast.makeText(ctx, "Could not open this app as a Bubble",
+                        Toast.LENGTH_SHORT).show();
             }
         } catch (Throwable t) {
-            Log.e(TAG, (freeform ? "Freeform" : "Bubble") + " bottom action click: "
-                    + t.getMessage());
+            Log.e(TAG, "Bubble bottom action click: " + t.getMessage());
         }
     }
 
@@ -6560,149 +6600,14 @@ public class MoreBubbleHookModule extends XposedModule {
     }
 
     private boolean openTaskFromRecents(Context ctx, Intent intent, Object task, int userId) {
-        return openTaskFromRecents(ctx, intent, task, userId, isFreeformOpenMode(ctx));
-    }
-
-    private boolean openTaskFromRecents(Context ctx, Intent intent, Object task, int userId,
-            boolean preferFreeform) {
-        if (preferFreeform) {
-            if (isFreeformSupported(ctx) && startTaskInFreeform(task, ctx)) {
-                Log.i(TAG, "Opened recents task in freeform");
-                return true;
-            }
-            Log.i(TAG, "Recents freeform unavailable, falling back to Bubble");
-        }
         if (bubbleCurrentTask(ctx, intent, task, userId)) return true;
-        Log.w(TAG, "Bubble launch failed, falling back to fullscreen activity");
-        return startTaskFullscreen(ctx, intent, userId);
+        Log.w(TAG, "Recents Bubble launch failed; leaving Overview active");
+        return false;
     }
 
     private static boolean isFreeformOpenMode(Context ctx) {
         return ctx != null && ModuleSettings.getOpenMode(ctx)
                 == ModuleSettings.OPEN_MODE_FREEFORM;
-    }
-
-    private static final class RecentsFreeformTarget {
-        final String packageName;
-        final String activityName;
-        final int userId;
-        final int taskId;
-
-        RecentsFreeformTarget(String packageName, String activityName, int userId, int taskId) {
-            this.packageName = packageName;
-            this.activityName = activityName;
-            this.userId = userId;
-            this.taskId = taskId;
-        }
-    }
-
-    /**
-     * Evolution 17 owns the Freeform display through LMOFreeform. Recents already has
-     * a real task, so move that task directly instead of starting its base Intent in a
-     * normal task and trying to change its windowing mode afterward.
-     */
-    private boolean startTaskInFreeform(Object task, Context ctx) {
-        RecentsFreeformTarget target = getRecentsFreeformTarget(task);
-        if (isLmoFreeformServiceAvailable()) {
-            if (target != null && requestLmoFreeformForTask(ctx, target.packageName,
-                    target.activityName, target.userId, target.taskId, "Recents")) {
-                return true;
-            }
-            // Do not claim success with the native ActivityOptions path on an LMO device:
-            // Evolution's task-area modifier may silently keep the task fullscreen.
-            Log.w(TAG, "Recents LMO Freeform request could not be prepared");
-            return false;
-        }
-
-        // Keep the AOSP/Evolution DesktopMode route for devices that do not expose LMO.
-        return startTaskInNativeFreeform(task, ctx);
-    }
-
-    private static RecentsFreeformTarget getRecentsFreeformTarget(Object task) {
-        try {
-            Object key = getField(task, "key");
-            if (key == null) key = invoke(task, "getKey");
-            if (key == null) return null;
-
-            Intent baseIntent = (Intent) getField(key, "baseIntent");
-            ComponentName component = (ComponentName) getField(task, "topActivity");
-            if (component == null) component = (ComponentName) invoke(task, "getTopComponent");
-            if (component == null && baseIntent != null) component = baseIntent.getComponent();
-
-            String packageName = component != null ? component.getPackageName() : null;
-            if (packageName == null && baseIntent != null) packageName = baseIntent.getPackage();
-            int userId = getIntField(key, "userId", 0);
-            int taskId = getIntField(key, "id", -1);
-            if (packageName == null || component == null || taskId < 0) {
-                Log.w(TAG, "Recents Freeform target incomplete: package=" + packageName
-                        + " component=" + component + " taskId=" + taskId);
-                return null;
-            }
-            return new RecentsFreeformTarget(packageName, component.getClassName(),
-                    userId >= 0 ? userId : 0, taskId);
-        } catch (Throwable t) {
-            Log.w(TAG, "Resolve Recents Freeform target failed: " + t.getMessage());
-            return null;
-        }
-    }
-
-    private static int getIntField(Object object, String name, int defaultValue) {
-        Object value = getField(object, name);
-        return value instanceof Number ? ((Number) value).intValue() : defaultValue;
-    }
-
-    /** AOSP/Evolution DesktopMode fallback for devices without LMO Freeform. */
-    private boolean startTaskInNativeFreeform(Object task, Context ctx) {
-        try {
-            Object key = getField(task, "key");
-            if (key == null) key = invoke(task, "getKey");
-            if (key == null || mLauncherClassLoader == null) return false;
-
-            Class<?> wrapperCls = mLauncherClassLoader.loadClass(
-                    "com.android.systemui.shared.system.ActivityManagerWrapper");
-            Method getInstance = wrapperCls.getMethod("getInstance");
-            Object wrapper = getInstance.invoke(null);
-            ActivityOptions options = ActivityOptions.makeBasic();
-            if (!configureFreeformOptions(options, ctx, true)) return false;
-
-            for (Method method : allMethods(wrapper.getClass())) {
-                if (!method.getName().equals("startActivityFromRecents")
-                        || method.getParameterCount() != 2
-                        || !ActivityOptions.class.isAssignableFrom(method.getParameterTypes()[1])
-                        || !method.getParameterTypes()[0].isAssignableFrom(key.getClass())) {
-                    continue;
-                }
-                method.setAccessible(true);
-                Object result = method.invoke(wrapper, key, options);
-                boolean success = !(result instanceof Boolean) || (Boolean) result;
-                Log.i(TAG, "ActivityManagerWrapper.startActivityFromRecents result=" + success);
-                return success;
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "startTaskInNativeFreeform: " + t.getMessage());
-        }
-        return false;
-    }
-
-    private static List<Method> allMethods(Class<?> type) {
-        java.util.ArrayList<Method> methods = new java.util.ArrayList<>();
-        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
-            for (Method method : c.getDeclaredMethods()) methods.add(method);
-        }
-        return methods;
-    }
-
-    private static boolean startTaskFullscreen(Context ctx, Intent intent, int userId) {
-        try {
-            Intent fallback = new Intent(intent);
-            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-            ctx.startActivity(fallback);
-            Log.i(TAG, "Started recents task fullscreen");
-            return true;
-        } catch (Throwable t) {
-            Log.w(TAG, "startTaskFullscreen: " + t.getMessage());
-            return false;
-        }
     }
 
     private boolean bubbleCurrentTask(Context ctx, Intent taskIntent, Object task, int userId) {
@@ -6711,6 +6616,10 @@ public class MoreBubbleHookModule extends XposedModule {
             Object ds = proxyCls.getField("INSTANCE").get(null);
             Object proxy = ds.getClass().getMethod("get", Context.class).invoke(ds, ctx.getApplicationContext());
             if (proxy == null) return false;
+            if (getField(proxy, "bubbles") == null) {
+                Log.w(TAG, "Recents Bubble SystemUiProxy is not connected to SystemUI");
+                return false;
+            }
 
             Intent bIntent = new Intent(taskIntent);
             // Always ensure package is set (BubbleData.getOrCreateBubble needs intent.getPackage())
@@ -6718,13 +6627,18 @@ public class MoreBubbleHookModule extends XposedModule {
                 bIntent.setPackage(bIntent.getComponent().getPackageName());
 
             // Set the exact top component for precise bubble targeting (for deep-linked / secondary activities)
-            try {
-                Object topComponent = invoke(task, "getTopComponent");
-                String className = (String) invoke(topComponent, "getClassName");
-                if (className != null && bIntent.getPackage() != null) {
-                    bIntent.setComponent(new ComponentName(bIntent.getPackage(), className));
-                }
-            } catch (Throwable ignored) {}
+            Object topComponent = getField(task, "topActivity");
+            if (!(topComponent instanceof ComponentName)) {
+                topComponent = invoke(task, "getTopComponent");
+            }
+            if (topComponent instanceof ComponentName
+                    && bIntent.getPackage() != null
+                    && bIntent.getPackage().equals(
+                            ((ComponentName) topComponent).getPackageName())) {
+                bIntent.setComponent((ComponentName) topComponent);
+            }
+            bIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
 
             Object userHandle = mLauncherClassLoader.loadClass("android.os.UserHandle")
                     .getMethod("of", int.class).invoke(null, userId);
@@ -6763,7 +6677,7 @@ public class MoreBubbleHookModule extends XposedModule {
             }
             int score;
             if (parameters.length == 2) {
-                score = 1;
+                score = entryPoint == null ? 3 : 1;
             } else if (parameters.length == 3
                     && "BubbleBarLocation".equals(parameters[2].getSimpleName())) {
                 score = 2;
@@ -6774,7 +6688,7 @@ public class MoreBubbleHookModule extends XposedModule {
                 boolean locationMatches =
                         "BubbleBarLocation".equals(parameters[3].getSimpleName());
                 if (!entryPointMatches || !locationMatches) continue;
-                score = 3;
+                score = entryPoint != null ? 3 : 1;
             } else {
                 continue;
             }
@@ -6784,18 +6698,6 @@ public class MoreBubbleHookModule extends XposedModule {
             }
         }
         return bestMatch;
-    }
-
-    private void dismissOverview(Context ctx, Object recentsView) {
-        try {
-            if (!(recentsView instanceof View)) return;
-            if (!isActionBarInVisibleRecents((View) recentsView, recentsView)) return;
-            Object sm = findMethod(recentsView.getClass(), "getStateManager").invoke(recentsView);
-            if (sm != null) {
-                findMethod(sm.getClass(), "moveToRestState").invoke(sm);
-                Log.i(TAG, "dismissed current RecentsView via moveToRestState");
-            }
-        } catch (Throwable t) { Log.e(TAG, "dismiss: " + t.getMessage()); }
     }
 
     // ==================== 工具方法 ====================

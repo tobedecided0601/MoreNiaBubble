@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">MoreBubbleButton</string>
     <string name="bubble_button_label">Bubble</string>
-    <string name="module_description">Add Bubble and Freeform actions to Recents and notifications.</string>
+    <string name="module_description">Add Bubble actions to Recents and notifications.</string>
     <string name="settings_subtitle">Open apps as a Bubble or in Freeform.</string>
     <string name="open_app_as_bubble_title">Open an app as a Bubble</string>
     <string name="open_app_as_bubble_summary">Choose and confirm an installed app to open it in a Bubble.</string>
@@ -28,17 +28,11 @@
     <string name="feature_menu_title">Task card menu</string>
     <string name="feature_menu_summary">Add Bubble to the task card menu.</string>
     <string name="feature_action_bar_title">Bottom action bar</string>
-    <string name="feature_action_bar_summary">Add Bubble and Freeform to Recents.</string>
-    <string name="action_bar_options_title">Configure bottom actions</string>
-    <string name="action_bar_options_summary">Choose actions and button order.</string>
+    <string name="feature_action_bar_summary">Add a Bubble action to Recents.</string>
+    <string name="action_bar_options_title">Configure Bubble action</string>
+    <string name="action_bar_options_summary">Adjust the Bubble button position.</string>
     <string name="action_bar_bubble_title">Bubble action</string>
     <string name="action_bar_bubble_summary">Open the current app as a Bubble.</string>
-    <string name="action_bar_freeform_title">Freeform action</string>
-    <string name="action_bar_freeform_summary">Open the current app in Freeform.</string>
-    <string name="action_bar_order_title">Button order</string>
-    <string name="action_bar_order_summary">Choose which action appears first.</string>
-    <string name="action_bar_order_freeform_first">Freeform first</string>
-    <string name="action_bar_order_bubble_first">Bubble first</string>
     <string name="action_bar_native_row_note">Follow original uses launcher placement. Second row uses the native row when available; otherwise X/Y positioning applies.</string>
     <string name="action_bar_settings_title">Bottom action</string>
     <string name="navigate_back">Back</string>

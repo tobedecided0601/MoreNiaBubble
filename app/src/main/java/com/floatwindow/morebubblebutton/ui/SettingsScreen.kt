@@ -113,10 +113,6 @@ fun SettingsScreen() {
     var actionBarBubbleEnabled by remember {
         mutableStateOf(ModuleSettings.isActionBarBubbleEnabled(ctx))
     }
-    var actionBarFreeformEnabled by remember {
-        mutableStateOf(ModuleSettings.isActionBarFreeformEnabled(ctx))
-    }
-    var actionBarOrder by remember { mutableIntStateOf(ModuleSettings.getActionBarOrder(ctx)) }
     var showActionBarSettings by remember { mutableStateOf(false) }
     var recentsExpanded by remember { mutableStateOf(false) }
     var notificationsExpanded by remember { mutableStateOf(false) }
@@ -252,31 +248,6 @@ fun SettingsScreen() {
                         onCheckedChange = {
                             actionBarBubbleEnabled = it
                             ModuleSettings.setActionBarBubbleEnabled(ctx, it)
-                        }
-                    )
-                    PreferenceDivider()
-                    PreferenceSwitchRow(
-                        icon = Icons.Default.Settings,
-                        title = stringResource(R.string.action_bar_freeform_title),
-                        summary = stringResource(R.string.action_bar_freeform_summary),
-                        checked = actionBarFreeformEnabled,
-                        onCheckedChange = {
-                            actionBarFreeformEnabled = it
-                            ModuleSettings.setActionBarFreeformEnabled(ctx, it)
-                        }
-                    )
-                    PreferenceDivider()
-                    ChoicePreferenceRow(
-                        title = stringResource(R.string.action_bar_order_title),
-                        summary = stringResource(R.string.action_bar_order_summary),
-                        selected = actionBarOrder,
-                        labels = listOf(
-                            stringResource(R.string.action_bar_order_freeform_first),
-                            stringResource(R.string.action_bar_order_bubble_first)
-                        ),
-                        onSelected = {
-                            actionBarOrder = it
-                            ModuleSettings.setActionBarOrder(ctx, it)
                         }
                     )
                     PreferenceDivider()

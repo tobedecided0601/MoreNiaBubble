@@ -8,9 +8,10 @@ MoreBubbleButton 是一个 Android/Xposed 模块，为 Pixel Launcher 最近任�
 
 ## 功能
 
-- 在 Pixel Launcher 多任务界面底部操作栏添加「🫧 消息气泡」按钮
+- 在 Pixel Launcher / Xperia Home 最近任务界面添加「🫧 消息气泡」按钮
 - 在任务卡片菜单（点击 app 左上角图标）中添加「🫧 消息气泡」选项
 - 点击后将当前选中的应用变为 app bubble
+- 在 Xperia Home 最近任务界面隐藏截图和清除全部按钮；保留 Sony 原生弹出窗口/多窗口操作
 - 自动检测系统语言，提供中文和英文界面
 - 在 SystemUI 通知中心为非锁屏、可打开的普通通知显示 Bubble/Freeform 按钮
 - Bubble/Freeform 按钮支持两种打开方式：
@@ -79,7 +80,7 @@ MoreBubbleButton 是一个 Android/Xposed 模块，为 Pixel Launcher 最近任�
 | 设置 | 说明 | 默认值 |
 |------|------|--------|
 | 任务卡片菜单 | 在菜单中显示消息气泡选项 | 开 |
-| 底部操作栏 | 在底部显示消息气泡按钮 | 开 |
+| 底部操作栏 | 在底部显示消息气泡按钮（不添加 Freeform 按钮） | 开 |
 | 通知 Bubble 按钮 | 在非锁屏通知中显示 Bubble/Freeform 按钮 | 开 |
 | 下滑横条 | 在 Heads-up popup 上显示可下滑横条，与通知 Bubble 按钮独立 | 关 |
 | 横条长度 | Heads-up 横条长度 | 56dp |
@@ -98,9 +99,10 @@ MoreBubbleButton 是一个 Android/Xposed 模块，为 Pixel Launcher 最近任�
 
 | Hook 目标 | 方法 | 作用 |
 |-----------|------|------|
-| `OverviewActionsView` | `onFinishInflate` | 注入底部操作栏按钮 |
-| `OverviewActionsView` | `onClick` | 仅在按钮位于可见的当前 `RecentsView` 时处理点击 |
+| `OverviewActionsView` | `onFinishInflate` | 隐藏截图/清除全部并注入 Bubble 按钮；标签显示在图标下方 |
+| `OverviewActionsView` | `updateHiddenFlags` / `onClick` | 保持截图/清除全部隐藏并处理 Bubble 点击；Bubble 失败时不强制跳转全屏 |
 | `TaskMenuView` | `addMenuOptions` | 注入任务卡片菜单项 |
+| `ClearAllButton` | 构造 / `onLayout` | 隐藏 Recents 独立的清除全部按钮 |
 
 最近任务气泡触发通过 `SystemUiProxy.showAppBubble()` 调用 WMShell Bubble 服务。
 
