@@ -1612,7 +1612,7 @@ public class MoreBubbleHookModule extends XposedModule {
             Intent finalIntent = launchIntent;
             String finalPackageName = packageName;
             UserHandle user = Process.myUserHandle();
-            new Handler(Looper.getMainLooper()).post(() -> {
+            Runnable work = () -> {
                 try {
                     Object entryPoint = findEntryPoint(
                             finalController.getClass().getClassLoader(), "NOTIFICATION");
@@ -1637,7 +1637,15 @@ public class MoreBubbleHookModule extends XposedModule {
                 } catch (Throwable t) {
                     Log.w(TAG, "External Bubble request failed: " + t.getMessage());
                 }
-            });
+            };
+            Object executor = getFieldSystemUi(finalController, "mMainExecutor");
+            Method execute = executor != null
+                    ? findMethodSystemUi(executor.getClass(), "execute", Runnable.class) : null;
+            if (execute == null) {
+                Log.w(TAG, "External Bubble request: BubbleController main executor unavailable");
+                return;
+            }
+            execute.invoke(executor, work);
         } catch (Throwable t) {
             Log.w(TAG, "Invalid external Bubble request: " + t.getMessage());
         }
