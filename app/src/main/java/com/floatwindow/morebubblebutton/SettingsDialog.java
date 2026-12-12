@@ -24,29 +24,29 @@ public class SettingsDialog {
         int pad = dp(ctx, 20);
         layout.setPadding(pad, dp(ctx, 16), pad, dp(ctx, 8));
 
-        // 1. 任务卡片菜单开关
-        layout.addView(createRow(ctx, "任务卡片菜单",
-                "在多任务界面点击 app 图标弹出的菜单中显示「消息气泡」",
+        // 1. Task card menu toggle
+        layout.addView(createRow(ctx, "Task card menu",
+                "Show Bubble in the menu opened by tapping an app icon in Recents.",
                 ModuleSettings.isMenuEnabled(ctx),
                 (btn, checked) -> ModuleSettings.setMenuEnabled(ctx, checked)));
 
-        // 2. 底部操作栏开关
-        layout.addView(createRow(ctx, "底部操作栏",
-                "在多任务界面底部显示「消息气泡」按钮",
+        // 2. Bottom action bar toggle
+        layout.addView(createRow(ctx, "Bottom action bar",
+                "Show a Bubble button at the bottom of Recents.",
                 ModuleSettings.isActionBarEnabled(ctx),
                 (btn, checked) -> ModuleSettings.setActionBarEnabled(ctx, checked)));
 
-        // 2.5. 通知横幅气泡按钮开关
-        layout.addView(createRow(ctx, "通知横幅气泡",
-                "所有应用通知横幅右下角显示气泡图标（非短信独有）",
+        // 2.5. Notification Bubble button toggle
+        layout.addView(createRow(ctx, "Notification Bubble button",
+                "Show a Bubble icon on supported notification banners.",
                 ModuleSettings.isSystemUiBubbleEnabled(ctx),
                 (btn, checked) -> ModuleSettings.setSystemUiBubbleEnabled(ctx, checked)));
 
-        // 3. 位置模式选择
-        layout.addView(createSectionLabel(ctx, "按钮位置"));
+        // 3. Position mode
+        layout.addView(createSectionLabel(ctx, "Button position"));
 
         int currentMode = ModuleSettings.getPositionMode(ctx);
-        String[] modes = {"跟随原按钮", "第二行"};
+        String[] modes = {"Follow original", "Second row"};
         LinearLayout modeRow = new LinearLayout(ctx);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         modeRow.setGravity(Gravity.CENTER);
@@ -59,7 +59,7 @@ public class SettingsDialog {
         }
         layout.addView(modeRow);
 
-        // 4. 第二行位置滑动条（X/Y 双轴微调）
+        // 4. Second-row X/Y position sliders
         LinearLayout sliderContainer = new LinearLayout(ctx);
         sliderContainer.setOrientation(LinearLayout.VERTICAL);
         sliderContainer.setVisibility(currentMode == 1 ? View.VISIBLE : View.GONE);
@@ -68,15 +68,15 @@ public class SettingsDialog {
         int curX = ModuleSettings.getPosX(ctx);
         int curY = ModuleSettings.getPosY(ctx);
 
-        // X 轴
-        sliderContainer.addView(createSliderRow(ctx, "X 轴（← 左 | 右 →）",
+        // X axis
+        sliderContainer.addView(createSliderRow(ctx, "X axis (← left | right →)",
                 curX, (progress) -> {
                     ModuleSettings.setPosX(ctx, progress);
                     MoreBubbleHookModule.applyPositionFromSettings(ctx);
                 }));
 
-        // Y 轴
-        sliderContainer.addView(createSliderRow(ctx, "Y 轴（↑ 上 | 下 ↓）",
+        // Y axis
+        sliderContainer.addView(createSliderRow(ctx, "Y axis (↑ up | down ↓)",
                 curY, (progress) -> {
                     ModuleSettings.setPosY(ctx, progress);
                     MoreBubbleHookModule.applyPositionFromSettings(ctx);
@@ -84,9 +84,9 @@ public class SettingsDialog {
 
         layout.addView(sliderContainer);
 
-        // 5. 恢复默认按钮
+        // 5. Reset position
         TextView resetBtn = new TextView(ctx);
-        resetBtn.setText("重置位置");
+        resetBtn.setText("Reset position");
         resetBtn.setTextSize(14);
         resetBtn.setTextColor(0xAAFFFFFF);
         resetBtn.setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10));
@@ -99,14 +99,14 @@ public class SettingsDialog {
         });
         layout.addView(resetBtn);
 
-        // 6. 重启启动器按钮
+        // 6. Restart launcher
         TextView restartBtn = new TextView(ctx);
-        restartBtn.setText("重启启动器");
+        restartBtn.setText("Restart launcher");
         restartBtn.setTextSize(15);
         restartBtn.setTextColor(ctx.getColor(android.R.color.holo_red_light));
         restartBtn.setPadding(dp(ctx, 16), dp(ctx, 12), dp(ctx, 16), dp(ctx, 12));
         restartBtn.setGravity(Gravity.CENTER);
-        // 只给重启按钮加背景框
+        // Only the restart button gets a background.
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
         bg.setCornerRadius(dp(ctx, 8));
@@ -116,10 +116,10 @@ public class SettingsDialog {
         restartBtn.setOnClickListener(v -> {
             new android.os.Handler(Looper.getMainLooper()).postDelayed(() -> {
                 try {
-                    // 获取启动器进程 PID 并杀掉，系统会自动重启
+                    // Kill the launcher process so the system can restart it.
                     android.app.ActivityManager am = (android.app.ActivityManager)
                             v.getContext().getSystemService(Context.ACTIVITY_SERVICE);
-                    // 获取当前进程信息
+                    // Find the launcher process.
                     android.app.ActivityManager.RunningAppProcessInfo myProc = null;
                     for (android.app.ActivityManager.RunningAppProcessInfo proc : am.getRunningAppProcesses()) {
                         if (proc.processName.contains("nexuslauncher")) {
@@ -135,7 +135,7 @@ public class SettingsDialog {
         });
         layout.addView(restartBtn);
 
-        // 模式切换联动
+        // Keep the position controls in sync with the selected mode.
         for (int i = 0; i < 2; i++) {
             final int m = i;
             modeBtns[i].setOnClickListener(v -> {
@@ -147,9 +147,9 @@ public class SettingsDialog {
         }
 
         new AlertDialog.Builder(ctx)
-                .setTitle("消息气泡设置")
+                .setTitle("Bubble settings")
                 .setView(layout)
-                .setPositiveButton("确定", (d, w) -> {
+                .setPositiveButton("Done", (d, w) -> {
                     Log.i("MoreBubbleModule", "Dialog positive button clicked");
                     MoreBubbleHookModule.applyPositionFromSettings(ctx);
                     if (onDismiss != null) onDismiss.run();
@@ -162,7 +162,7 @@ public class SettingsDialog {
                 .show();
     }
 
-    /** 给 View 添加圆角背景框 */
+    /** Adds a rounded background to a view. */
     private static void applyBackground(Context ctx, View view) {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
@@ -234,7 +234,7 @@ public class SettingsDialog {
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(0, dp(ctx, 6), 0, dp(ctx, 6));
 
-        // 标题行
+        // Label row
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -254,7 +254,7 @@ public class SettingsDialog {
         header.addView(val);
         row.addView(header);
 
-        // [-] 滑动条 [+] 行
+        // [-] Slider [+] row
         LinearLayout sliderRow = new LinearLayout(ctx);
         sliderRow.setOrientation(LinearLayout.HORIZONTAL);
         sliderRow.setGravity(Gravity.CENTER_VERTICAL);

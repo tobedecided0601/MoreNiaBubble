@@ -6,9 +6,12 @@ import android.app.ActivityManager;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.annotation.SuppressLint;
+import android.app.role.RoleManager;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
@@ -21,6 +24,7 @@ import android.os.IBinder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.view.Gravity;
@@ -81,6 +85,16 @@ public class MoreBubbleHookModule extends XposedModule {
             new ThreadLocal<>();
     private ClassLoader mLauncherClassLoader;
     private static Object sBubblesManager;
+    private static volatile Object sBubbleController;
+    private static final AtomicBoolean sOpenBubbleReceiverRegistered = new AtomicBoolean();
+    private static final String ACTION_OPEN_BUBBLE = "com.local.morebubble.OPEN_BUBBLE";
+    private static final String EXTRA_OPEN_BUBBLE_PACKAGE = "pkg";
+    private static final BroadcastReceiver sOpenBubbleReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            handleOpenBubbleBroadcast(context, intent, getSentFromUid());
+        }
+    };
     private static final String HEADS_UP_HANDLE_TAG = "more_bubble_heads_up_handle";
     private static final int WINDOWING_MODE_FREEFORM = 5;
     private static final long SWIPE_HANDLE_MIN_DISTANCE_DP = 24L;
@@ -586,6 +600,7 @@ public class MoreBubbleHookModule extends XposedModule {
 
     private void hookSystemUi(ClassLoader cl) {
         Log.i(TAG, "Hooking SystemUI...");
+        hookBubbleControllerConstructors(cl);
         // Bubble task observers are optional diagnostics; the notification/Bubble hooks below
         // remain active independently of the debug switch.
         boolean detailedDebugEnabled = isDebugLoggingEnabledForClassLoader(cl);
@@ -1494,7 +1509,13 @@ public class MoreBubbleHookModule extends XposedModule {
             for (java.lang.reflect.Constructor<?> constructor : bubblesCls.getDeclaredConstructors()) {
                 hook(constructor).intercept(chain -> {
                     Object result = chain.proceed();
-                    sBubblesManager = chain.getThisObject();
+                    Object bubblesManager = chain.getThisObject();
+                    sBubblesManager = bubblesManager;
+                    Object controller = getBubbleControllerFromManager(bubblesManager);
+                    if (controller != null) {
+                        sBubbleController = controller;
+                        registerOpenBubbleReceiver(getControllerContext(controller));
+                    }
                     return result;
                 });
             }
@@ -1502,6 +1523,142 @@ public class MoreBubbleHookModule extends XposedModule {
         } catch (Throwable t) {
             Log.w(TAG, "Hook BubblesManager constructors: " + t.getMessage());
         }
+    }
+
+    private void hookBubbleControllerConstructors(ClassLoader classLoader) {
+        try {
+            Class<?> controllerClass = classLoader.loadClass(
+                    "com.android.wm.shell.bubbles.BubbleController");
+            for (java.lang.reflect.Constructor<?> constructor
+                    : controllerClass.getDeclaredConstructors()) {
+                hook(constructor).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object controller = chain.getThisObject();
+                    sBubbleController = controller;
+                    registerOpenBubbleReceiver(getControllerContext(controller));
+                    return result;
+                });
+            }
+            Log.i(TAG, "Hooked BubbleController constructors");
+        } catch (Throwable t) {
+            Log.w(TAG, "Hook BubbleController constructors: " + t.getMessage());
+        }
+    }
+
+    private static Object getBubbleControllerFromManager(Object bubblesManager) {
+        Object bubbles = getFieldSystemUi(bubblesManager, "mBubbles");
+        return getFieldSystemUi(bubbles, "this$0");
+    }
+
+    private static Context getControllerContext(Object controller) {
+        Object context = getFieldSystemUi(controller, "mContext");
+        return context instanceof Context ? (Context) context : null;
+    }
+
+    private static void registerOpenBubbleReceiver(Context context) {
+        if (context == null || !sOpenBubbleReceiverRegistered.compareAndSet(false, true)) return;
+        try {
+            Context receiverContext = context.getApplicationContext();
+            if (receiverContext == null) receiverContext = context;
+            IntentFilter filter = new IntentFilter(ACTION_OPEN_BUBBLE);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                receiverContext.registerReceiver(
+                        sOpenBubbleReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                receiverContext.registerReceiver(sOpenBubbleReceiver, filter);
+            }
+            Log.i(TAG, "Registered external Bubble receiver");
+        } catch (Throwable t) {
+            sOpenBubbleReceiverRegistered.set(false);
+            Log.w(TAG, "Register external Bubble receiver: " + t.getMessage());
+        }
+    }
+
+    private static void handleOpenBubbleBroadcast(Context context, Intent intent, int senderUid) {
+        try {
+            if (intent == null || !ACTION_OPEN_BUBBLE.equals(intent.getAction())) return;
+            if (!isAuthorizedBubbleRequestSender(context, senderUid)) {
+                Log.w(TAG, "Rejected external Bubble request from uid=" + senderUid);
+                return;
+            }
+            String packageName = intent.getStringExtra(EXTRA_OPEN_BUBBLE_PACKAGE);
+            if (packageName == null || packageName.trim().isEmpty()) {
+                Log.w(TAG, "External Bubble request has no package");
+                return;
+            }
+            packageName = packageName.trim();
+            Intent launchIntent = context.getPackageManager()
+                    .getLaunchIntentForPackage(packageName);
+            if (launchIntent == null) {
+                Log.w(TAG, "External Bubble request has no launchable app: " + packageName);
+                return;
+            }
+            if (launchIntent.getPackage() == null) launchIntent.setPackage(packageName);
+            launchIntent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+
+            Object controller = sBubbleController;
+            if (controller == null) controller = getBubbleControllerFromManager(sBubblesManager);
+            if (controller == null) {
+                Log.w(TAG, "External Bubble request arrived before BubbleController was ready");
+                return;
+            }
+            sBubbleController = controller;
+
+            Object finalController = controller;
+            Intent finalIntent = launchIntent;
+            String finalPackageName = packageName;
+            UserHandle user = Process.myUserHandle();
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    Object entryPoint = findEntryPoint(
+                            finalController.getClass().getClassLoader(), "NOTIFICATION");
+                    if (entryPoint == null) {
+                        Log.w(TAG, "External Bubble request: EntryPoint.NOTIFICATION unavailable");
+                        return;
+                    }
+                    boolean expanded = launchNotificationBubbleRoute(
+                            finalController,
+                            null,
+                            finalPackageName,
+                            user,
+                            finalIntent,
+                            entryPoint,
+                            "external broadcast",
+                            false,
+                            user.getIdentifier(),
+                            new AtomicBoolean(false));
+                    if (!expanded) {
+                        Log.w(TAG, "External Bubble request failed for " + finalPackageName);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "External Bubble request failed: " + t.getMessage());
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "Invalid external Bubble request: " + t.getMessage());
+        }
+    }
+
+    private static boolean isAuthorizedBubbleRequestSender(Context context, int senderUid) {
+        if (senderUid == Process.SHELL_UID) return true;
+        if (senderUid < 0) return false;
+        try {
+            RoleManager roleManager = context.getSystemService(RoleManager.class);
+            if (roleManager == null) return false;
+            List<String> homePackages = roleManager.getRoleHolders(RoleManager.ROLE_HOME);
+            String[] senderPackages = context.getPackageManager().getPackagesForUid(senderUid);
+            if (homePackages == null || senderPackages == null) return false;
+            for (String senderPackage : senderPackages) {
+                if (!homePackages.contains(senderPackage)) continue;
+                if (context.getPackageManager().getApplicationInfo(senderPackage, 0).uid == senderUid) {
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not verify external Bubble sender: " + t.getMessage());
+        }
+        return false;
     }
 
     private static Context getNotificationAdapterContext(Object adapter) {
@@ -6341,9 +6498,7 @@ public class MoreBubbleHookModule extends XposedModule {
                     "com.floatwindow.morebubblebutton", Context.CONTEXT_IGNORE_SECURITY);
             return moduleContext.getString(R.string.bubble_button_label);
         } catch (Throwable ignored) {
-            Locale locale = hostContext.getResources().getConfiguration().getLocales().get(0);
-            return locale != null && "zh".equalsIgnoreCase(locale.getLanguage())
-                    ? "消息气泡" : "Bubble";
+            return "Bubble";
         }
     }
 
